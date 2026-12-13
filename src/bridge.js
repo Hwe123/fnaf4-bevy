@@ -96,6 +96,7 @@ function frame(dt,events){
  }
  const queue=pending;pending=[];
  for(const [at,fn] of queue){if(at<=clock+0.1){lag=Math.min(dt,clock-at);fn();lag=0;}else pending.push([at,fn])}
- const out=JSON.stringify([draw,audio,dirty?saved:null,pending.length===0]);dirty=false;draw=[];audio=[];return out
+ const out=JSON.stringify([draw,audio,dirty?saved:null,pending.length===0,window.gameRuntime?.Pc?.we??-1]);dirty=false;draw=[];audio=[];return out
 }
+function frameJson(dt, raw) { return frame(dt, raw ? JSON.parse(raw) : []); }
 document.head.src="Runtime.js";

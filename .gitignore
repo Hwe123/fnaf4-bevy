@@ -5,3 +5,6 @@
 .env
 .env.*
 /campaign.json
+/enhanced/
+/motion/
+/AI_HANDOFF.md

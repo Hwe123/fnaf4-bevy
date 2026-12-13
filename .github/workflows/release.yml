@@ -1,0 +1,181 @@
+name: Release Windows & Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name
+        required: true
+        default: v1.0.0
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 (.exe zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download remake assets from release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release download "$TAG" -p remake-assets.tar.gz --clobber
+          tar -xzf remake-assets.tar.gz
+          rm -f remake-assets.tar.gz
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-cairo
+            mingw-w64-x86_64-libpng
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Build Windows binaries (Campaign & Rust)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          export PATH="/mingw64/bin:$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
+          export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig"
+          export PKG_CONFIG_ALLOW_CROSS=1
+          cargo build --release --locked --target x86_64-pc-windows-gnu --bin full --bin night4
+
+          DIST="FNaF4-Remake-Windows-x64"
+          rm -rf "$DIST"
+          mkdir -p "$DIST"
+          cp target/x86_64-pc-windows-gnu/release/full.exe "$DIST/FNaF4-Campaign.exe"
+          cp target/x86_64-pc-windows-gnu/release/night4.exe "$DIST/FNaF4-Rust.exe"
+
+          # Copy all transitive MinGW DLL dependencies
+          for bin in "$DIST/FNaF4-Campaign.exe" "$DIST/FNaF4-Rust.exe"; do
+            ldd "$bin" | awk 'tolower($3) ~ /^\/mingw64\/bin\// {print $3}' | xargs -r -I{} cp -u "{}" "$DIST/"
+          done
+          for _pass in 1 2; do
+            for dll in "$DIST"/*.dll; do
+              [ -f "$dll" ] || continue
+              ldd "$dll" | awk 'tolower($3) ~ /^\/mingw64\/bin\// {print $3}' | xargs -r -I{} cp -u "{}" "$DIST/"
+            done
+          done
+
+          cp -r game enhanced motion assets "$DIST/"
+          cp README.md README-Rust.md icon.png "$DIST/"
+          7z a -tzip -mx=5 FNaF4-Remake-Windows-x64.zip "$DIST"
+          sha256sum FNaF4-Remake-Windows-x64.zip > FNaF4-Remake-Windows-x64.zip.sha256
+
+      - name: Upload Windows package to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "$TAG" FNaF4-Remake-Windows-x64.zip FNaF4-Remake-Windows-x64.zip.sha256 --clobber
+
+  build-linux-appimage:
+    name: Linux x86_64 (AppImage)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download remake assets from release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release download "$TAG" -p remake-assets.tar.gz --clobber
+          tar -xzf remake-assets.tar.gz
+          rm -f remake-assets.tar.gz
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcairo2-dev libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev pkg-config squashfs-tools file
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Linux binaries and assemble AppImage
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin full --bin night4
+
+          rm -rf AppDir
+          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/fnaf4
+          cp target/release/full AppDir/usr/bin/campaign
+          cp target/release/night4 AppDir/usr/bin/night4
+          chmod +x AppDir/usr/bin/campaign AppDir/usr/bin/night4
+
+          cp -r game enhanced motion assets AppDir/usr/share/fnaf4/
+          cp README.md README-Rust.md AppDir/usr/share/fnaf4/
+
+          # Bundle Cairo & helper libs (never bundle core system/GPU/audio libs)
+          for bin in AppDir/usr/bin/campaign AppDir/usr/bin/night4; do
+            ldd "$bin" | awk '/=> \//{print $3}' | while read -r lib; do
+              case "$(basename "$lib")" in
+                libcairo.so*|libpixman-1.so*|libpng16.so*|libxcb-render.so*|libxcb-shm.so*|libXrender.so*|libbz2.so*|libbrotlidec.so*|libbrotlicommon.so*|libffi.so*)
+                  cp -Lv "$lib" AppDir/usr/lib/ || true
+                  ;;
+              esac
+            done
+          done
+
+          cat <<'EOF' | sed 's/^          //' > AppDir/fnaf4-remake.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=FNaF 4 Remake
+          Exec=AppRun
+          Icon=fnaf4-remake
+          Categories=Game;
+          Terminal=false
+          EOF
+          cp icon.png AppDir/fnaf4-remake.png
+          cp icon.png AppDir/.DirIcon
+
+          cat <<'EOF' | sed 's/^          //' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          export APPDIR="${APPDIR:-$HERE}"
+          export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          if [ "$1" = "--rust" ]; then
+            shift
+            exec "$APPDIR/usr/bin/night4" "$@"
+          fi
+          exec "$APPDIR/usr/bin/campaign" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fsSL -o appimagetool-x86_64.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir FNaF4-Remake-Linux-x86_64.AppImage
+          chmod +x FNaF4-Remake-Linux-x86_64.AppImage
+          sha256sum FNaF4-Remake-Linux-x86_64.AppImage > FNaF4-Remake-Linux-x86_64.AppImage.sha256
+
+      - name: Upload Linux AppImage to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "$TAG" FNaF4-Remake-Linux-x86_64.AppImage FNaF4-Remake-Linux-x86_64.AppImage.sha256 --clobber
+
+  publish-release:
+    name: Finalize & publish release
+    needs: [build-windows, build-linux-appimage]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Clean temporary asset and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release delete-asset "$TAG" remake-assets.tar.gz -y || true
+          gh release edit "$TAG" --draft=false
