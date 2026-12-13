@@ -1,0 +1,7 @@
+/target/
+/campaign.new
+*.bgra
+*.log
+.env
+.env.*
+/campaign.json
