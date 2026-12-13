@@ -22,10 +22,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Download remake assets from release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           gh release download "$TAG" -p remake-assets.tar.gz --clobber
           tar -xzf remake-assets.tar.gz
           rm -f remake-assets.tar.gz
@@ -48,8 +50,8 @@ jobs:
         shell: msys2 {0}
         run: |
           set -euo pipefail
-          export PATH="/mingw64/bin:$(cygpath -u "$USERPROFILE")/.cargo/bin:$PATH"
-          export PKG_CONFIG_PATH="/mingw64/lib/pkgconfig"
+          export PATH="/mingw64/bin:$(cygpath -u "$USERPROFILE")/.cargo/bin:/c/Program Files/7-Zip:$PATH"
+          export PKG_CONFIG_PATH="$(cygpath -m /mingw64/lib/pkgconfig)"
           export PKG_CONFIG_ALLOW_CROSS=1
           cargo build --release --locked --target x86_64-pc-windows-gnu --bin full --bin night4
 
@@ -63,7 +65,7 @@ jobs:
           for bin in "$DIST/FNaF4-Campaign.exe" "$DIST/FNaF4-Rust.exe"; do
             ldd "$bin" | awk 'tolower($3) ~ /^\/mingw64\/bin\// {print $3}' | xargs -r -I{} cp -u "{}" "$DIST/"
           done
-          for _pass in 1 2; do
+          for _pass in 1 2 3 4; do
             for dll in "$DIST"/*.dll; do
               [ -f "$dll" ] || continue
               ldd "$dll" | awk 'tolower($3) ~ /^\/mingw64\/bin\// {print $3}' | xargs -r -I{} cp -u "{}" "$DIST/"
@@ -72,14 +74,20 @@ jobs:
 
           cp -r game enhanced motion assets "$DIST/"
           cp README.md README-Rust.md icon.png "$DIST/"
-          7z a -tzip -mx=5 FNaF4-Remake-Windows-x64.zip "$DIST"
+          if command -v 7z >/dev/null 2>&1; then
+            7z a -tzip -mx=5 FNaF4-Remake-Windows-x64.zip "$DIST"
+          else
+            powershell.exe -NoProfile -Command "Compress-Archive -Path '$DIST' -DestinationPath 'FNaF4-Remake-Windows-x64.zip' -Force"
+          fi
           sha256sum FNaF4-Remake-Windows-x64.zip > FNaF4-Remake-Windows-x64.zip.sha256
 
       - name: Upload Windows package to release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           gh release upload "$TAG" FNaF4-Remake-Windows-x64.zip FNaF4-Remake-Windows-x64.zip.sha256 --clobber
 
   build-linux-appimage:
@@ -89,10 +97,12 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Download remake assets from release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           gh release download "$TAG" -p remake-assets.tar.gz --clobber
           tar -xzf remake-assets.tar.gz
           rm -f remake-assets.tar.gz
