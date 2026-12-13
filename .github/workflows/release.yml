@@ -187,5 +187,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          gh release delete-asset "$TAG" remake-assets.tar.gz -y || true
-          gh release edit "$TAG" --draft=false
+          gh release delete-asset -R "$GITHUB_REPOSITORY" "$TAG" remake-assets.tar.gz -y || true
+          gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --draft=false --latest
